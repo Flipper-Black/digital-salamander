@@ -13,6 +13,7 @@ LUNG_MAX = 4.0  # ml
 STOMACH_CAPACITY = 2000.0  # J
 RESERVE_CAPACITY = 20000.0  # J, sugar in the liver and about half a gram of fat
 DIGESTION = 0.05  # W
+DIVING_WEIGHT = 0.15  # ml of air less than it needs to hover (chosen: with less it hardly leaves the surface)
 
 
 class Organs:
@@ -50,8 +51,12 @@ class Organs:
         self.reserve = np.clip(self.reserve + digested - demand * dt, 0, RESERVE_CAPACITY)
 
     def float_to(self, dt, height_error, vertical_speed, neutral_volume, inhaled):
-        """Rise by swallowing air at the surface, sink by letting some out (ml, m). No refill under water."""
-        wanted = np.clip(neutral_volume + 15 * height_error - 15 * vertical_speed, 0.3, LUNG_MAX)
+        """Rise by swallowing air at the surface, sink by letting some out (ml, m). No refill under water.
+
+        It never lets out so much that it could not swim up again.
+        """
+        lowest = neutral_volume - 0.3 - DIVING_WEIGHT  # 0.3: see below
+        wanted = np.clip(neutral_volume + 15 * height_error - 15 * vertical_speed, lowest, LUNG_MAX)
         change = wanted - self.lung_volume
         if change > 0:
             change = min(change, inhaled)

@@ -25,19 +25,25 @@ from outline import LENGTH, LINKS
 from spinal_cord import LIMB_DRIVE_MAX, LIMBS, SEGMENTS, SpinalCord, body_response, limb_response
 
 WALK, SWIM = 2.5, 4.5
+SLOW = 5  # blood and organs take one step in five
 DRY = 1e-9  # not 0: MuJoCo would then fall back to its box model and add water drag on land
 # Stretch reflex, chosen by trial: activation per relative stretch, and per stretch speed (s).
 REFLEX, REFLEX_SPEED, TONE = 15.0, 0.25, 0.005
 THROAT_RATE, THROAT_STROKE = 2.0, 0.002  # Hz and m, measured in Salamandra by Willem (in Francis 1934)
 THROAT_AREA = 1.2e-4  # m2, estimated from the head outline
+BITE = 0.3  # s (chosen)
+STEEP = 0.6  # steepest path up or down in water, as a sine
 HOLDING_COST = 0.01  # share of peak force times peak speed that a tensed muscle burns (chosen)
 
 
 class Salamander:
-    def __init__(self, shore=0.15, in_water=False, organs=None, drawn=False, **cord):
-        """drawn adds skin, bones, vessels and so on for the eye. The physics is the same without them."""
-        self.model = (mujoco.MjModel.from_xml_string(body.model_xml(shore, anatomy.xml()), anatomy.assets()) if drawn
-                      else mujoco.MjModel.from_xml_string(body.model_xml(shore)))
+    def __init__(self, shore=0.15, in_water=False, organs=None, drawn=False, world=None, files=None, **cord):
+        """drawn adds skin, bones, vessels and so on for the eye. The physics is the same without them.
+
+        world and its files replace the plain shore, see swamp.solid().
+        """
+        looks, files = (anatomy.xml(), anatomy.assets() | (files or {})) if drawn else (("", ""), files or {})
+        self.model = mujoco.MjModel.from_xml_string(body.model_xml(shore, looks, world), files)
         self.data = mujoco.MjData(self.model)
         self.cord = SpinalCord(**cord)
         self.organs = organs or Organs()
@@ -45,12 +51,17 @@ class Salamander:
         self.tilt_gain = 2.0
         self.float_high, self.tilt = 0.05, 0.6  # m above the surface and rad, keeps the nose out (by trial)
         self.breath = 0.0  # s since the nose came out of the water
+        self.snap = 0.0  # s left of a bite
+        self.floor = None  # function (x, y) -> height of the ground. With it the toes hold on under water, see grip()
+        self.holds = [None] * LIMBS  # where each foot holds on
+        self.rolls = 0.0  # the way it is rolling back onto its belly
         if in_water:
             self.data.qpos[2] = self.swim_height
         m = self.model
         self.wet_geoms = np.flatnonzero(m.geom_fluid[:, 0] > 0)
         lungs = m.body("lungs").id
         self.lungs, self.trunk = lungs, m.body("link2").id
+        self.feet = np.array([m.body(f"{leg}_foot").id for leg in LEGS])
         self.lung_geoms = [m.geom("lung_left").id, m.geom("lung_right").id]
         self.wet_geoms = self.wet_geoms[m.geom_bodyid[self.wet_geoms] != lungs]
         m.geom_fluid[self.lung_geoms, 0] = DRY
@@ -91,6 +102,7 @@ class Salamander:
         self.joint_qpos, self.joint_dof = np.array([address(j) for j in joints]).T
         self.posture = np.zeros(len(joints))  # what the nerves ask for
         self.last_posture = self.posture.copy()
+        self.burnt, self.gulped, self.steps = np.zeros(m.nu), 0.0, 0  # W and ml of air since the last step of the organs
 
     def recruit(self):
         """Nerves ask for a posture. Every muscle that is longer than it would be there pulls."""
@@ -115,6 +127,10 @@ class Salamander:
         return self.in_water and self.data.xpos[self.trunk, 2] > WATER_LEVEL - 0.03
 
     @property
+    def upright(self):
+        return self.data.xmat[self.trunk, 8] > 0.75
+
+    @property
     def nostrils_in_air(self):
         return self.data.site("nostrils").xpos[2] > WATER_LEVEL
 
@@ -124,47 +140,135 @@ class Salamander:
             return 0.0  # out of breath: float and breathe
         return SWIM if self.in_water else WALK
 
+    def obey(self, effort, turn, climb, ground):
+        """The brain stem turns the wishes of the brain into a drive: (drive, turn). Reflexes come first.
+
+        ground is the height of the ground under the animal, climb changes the depth it swims at.
+        """
+        self.swim_height = np.clip(self.swim_height + 0.004 * climb, ground + 0.03, max(WATER_LEVEL - 0.04, ground + 0.03))
+        if self.reflex() == 0.0:
+            return 0.0, 0.0
+        if self.in_water and self.organs.needs_air:
+            return SWIM, turn  # up to the surface, whatever the brain wants
+        rests = effort < 0.15
+        if self.floor and self.in_water and climb <= 0 and effort < 0.6:  # down to the bottom, to rest or walk there
+            if not self.upright:  # off the ground, there it can turn its belly down
+                self.swim_height = min(ground + 0.07, WATER_LEVEL - 0.02)
+                return SWIM, 0.0
+            self.swim_height = ground + 0.010
+            if self.data.xpos[self.trunk, 2] > ground + 0.055:
+                return SWIM, turn  # first it has to get there
+            return (0.0, 0.0) if rests else (1.5 + effort / 0.6, turn)
+        if rests:
+            return 0.0, 0.0
+        slow, fast = (3.3, 5.0) if self.in_water else (1.5, 3.0)
+        return slow + (fast - slow) * effort, turn
+
+    def grip(self, drive, legs):
+        """Under water the animal weighs almost nothing. Without toes that hold on, it could neither walk nor rest there.
+
+        A foot that is close to the ground and not swinging forward pulls itself to the place where it came down,
+        with 50 mN at most (chosen; the animal weighs 380 mN in air).
+        """
+        d = self.data
+        d.xfrc_applied[self.feet] = 0
+        d.xfrc_applied[self.trunk] = 0
+        low = self.floor and self.in_water and d.xpos[self.trunk, 2] < self.floor(*d.xpos[self.trunk, :2]) + 0.03
+        if low and self.upright and self.organs.needs_air and self.at_surface:
+            # Too shallow to float: both front legs push the chest up until the nose is out, with 50 mN each at most.
+            under = WATER_LEVEL + 0.004 - d.site("nostrils").xpos[2]
+            push = np.array([0, 0, np.clip(20 * under, 0, 0.1)])
+            d.xfrc_applied[self.trunk] = [*push, *np.cross(0.02 * d.xmat[self.trunk].reshape(3, 3)[:, 0], push)]
+        if low and not self.upright:
+            # On its back in shallow water there is no room to paddle. It pushes itself over against the ground:
+            # 2 mN m at most, as two feet with 50 mN each would do 2 cm beside the spine (chosen).
+            nose, left, back = d.xmat[self.trunk].reshape(3, 3).T
+            tilt = np.arctan2(left[2], back[2])
+            if back[2] < 0 and self.rolls:
+                tilt = self.rolls * abs(tilt)
+            d.xfrc_applied[self.trunk, 3:] = -0.002 * np.clip(tilt, -1, 1) * nose
+        if self.floor is None or not self.in_water or not self.upright or drive >= SWIM or self.organs.needs_air:
+            self.holds = [None] * LIMBS
+            return
+        lift = legs[:, 1]
+        for n, foot in enumerate(self.feet):
+            place = d.xpos[foot]
+            if drive > 0 and lift[n] > 1e-3:
+                self.holds[n] = None
+                continue
+            if self.holds[n] is None:
+                ground = self.floor(*place[:2])
+                if place[2] > ground + 0.014:
+                    continue
+                self.holds[n] = np.array([*place[:2], ground + 0.001])
+            pull = 4.0 * (self.holds[n] - place)
+            size = np.linalg.norm(pull)
+            if size > 0.05:  # it slips
+                pull *= 0.05 / size
+                self.holds[n] = place + pull / 4.0
+            d.xfrc_applied[foot, :3] = pull
+
+    def put(self, x, y, z, heading):
+        """Start again somewhere else, with fresh organs."""
+        mujoco.mj_resetData(self.model, self.data)
+        self.data.qpos[:7] = x, y, z, np.cos(heading / 2), 0, 0, np.sin(heading / 2)
+        self.organs, self.swim_height = Organs(), z
+        self.burnt[:], self.gulped = 0, 0.0
+        self.holds = [None] * LIMBS
+        self.posture[:] = self.last_posture[:] = 0
+        self.model.actuator_gainprm[:, 2] = self.gain0
+        mujoco.mj_forward(self.model, self.data)
+
     def head_tilt(self, climb):
         """Steer up and down with the head, like an elevator on a plane (rad, positive is up)."""
         if self.organs.needs_air and self.at_surface:
             return self.tilt  # close to the surface: nostrils out
         nose_up = self.data.xmat[self.trunk, 6]  # sine of the pitch angle of the trunk
-        return np.clip(self.tilt_gain * (np.clip(4 * climb, -0.3, 0.3) - nose_up), -0.5, 0.5)
+        tilt = np.clip(self.tilt_gain * (np.clip(4 * climb, -STEEP, STEEP) - nose_up), -0.5, 0.5)
+        return tilt if self.data.xmat[self.trunk, 8] > -0.2 else -tilt  # on its back the neck has to bend the other way
 
     def righting(self):
         """The inner ear feels a tilt to the side. In water the front legs twist against it, like fins."""
         legs = np.zeros((LIMBS, 5))
         if self.in_water:
             left_side_up, back_up = self.data.xmat[self.trunk, 7:9]
-            tilt = np.clip(np.arctan2(left_side_up, back_up), -0.6, 0.6)
+            tilt = np.arctan2(left_side_up, back_up)
+            if back_up < 0 and self.rolls:  # on its back it keeps rolling the same way until it is over
+                tilt = self.rolls * abs(tilt)
+            self.rolls = np.sign(tilt)
+            tilt = np.clip(tilt, -0.6, 0.6)
             legs[:2, 2] = tilt, -tilt
         return legs
 
     def breathe(self):
         """Jaw angle (rad) and depth of the mouth floor (m). Air is pumped, there is no diaphragm."""
+        self.snap = max(self.snap - DT, 0)
+        bite = np.radians(35) * np.sin(np.pi * self.snap / BITE)
         if not self.nostrils_in_air:
             self.breath = 0.0  # the next stroke starts when the nose is out of the water
-            return 0.0, 0.0
+            return bite, 0.1 * THROAT_STROKE * (self.snap > 0)
         self.breath += DT
         depth = THROAT_STROKE * (1.4 if self.organs.glottis_open else 1.0)
         stroke = 0.5 - 0.5 * np.cos(2 * np.pi * THROAT_RATE * self.breath)
         gulp = np.radians(12) * stroke if self.in_water and self.organs.glottis_open else 0.0
-        return gulp, depth * (stroke - 0.25) / 0.8  # the floor moves down and back
+        return max(gulp, bite), depth * (stroke - 0.25) / 0.8  # the floor moves down and back
 
     def inhaled(self):
         """Air (ml) that the rising mouth floor pushes towards the lungs in this step."""
         rising = max(-self.data.joint("hyoid").qvel[0], 0) * 0.8
         return rising * DT * THROAT_AREA * 1e6 if self.nostrils_in_air else 0.0
 
-    def step(self, drive=None):
+    def step(self, drive=None, turn=0.0):
         m, d, organs = self.model, self.data, self.organs
-        self.cord.step(DT, self.reflex() if drive is None else drive)
-        legs = SEGMENTS + 5 * LIMBS
+        drive = self.reflex() if drive is None else drive
+        self.cord.step(DT, drive, turn)
+        legs, end = self.cord.leg_targets, SEGMENTS + 5 * LIMBS
+        self.grip(drive, legs)
         self.posture[:SEGMENTS] = self.cord.joint_targets
-        self.posture[SEGMENTS:legs] = (self.cord.leg_targets + self.righting()).ravel()
+        self.posture[SEGMENTS:end] = (legs + self.righting()).ravel()
         height = WATER_LEVEL + self.float_high if organs.needs_air else self.swim_height
         climb = height - d.xipos[self.trunk, 2]
-        self.posture[legs] = self.head_tilt(climb) if self.in_water else 0.0
+        self.posture[end] = self.head_tilt(climb) if self.in_water else 0.0
         self.posture[-2:] = self.breathe()
         self.recruit()
         if organs.exhausted:
@@ -180,15 +284,23 @@ class Salamander:
         lift = WATER * organs.lung_volume * 1e-6 * self.submerged(d.xipos[self.lungs, 2], 0.004)
         m.body_gravcomp[self.lungs] = lift / m.body_mass[self.lungs]
 
-        mujoco.mj_step(m, d)
+        # The force of the water is exact, but the implicit integrator does without its derivative, which took 80 % of the
+        # time. Speeds change by less than 1 %.
+        mujoco.mj_step1(m, d)
+        water, m.opt.density, m.opt.viscosity = (m.opt.density, m.opt.viscosity), 0, 0
+        mujoco.mj_step2(m, d)
+        m.opt.density, m.opt.viscosity = water
         mujoco.mj_subtreeVel(m, d)
         work = np.maximum(d.actuator_force * d.actuator_velocity, 0) / MUSCLE_EFFICIENCY
         holding = HOLDING_COST * self.peak_force * 5 * self.rest * d.act
-        heat = {name: (work + holding)[mask].sum() for name, mask in self.regions.items()}
-        organs.step(DT, heat, self.inhaled())
-        for name, mask in self.regions.items():
-            strength = organs.strength(name)
-            m.actuator_gainprm[mask, 2] = self.gain0[mask] * strength
+        self.burnt += (work + holding) / SLOW
+        self.gulped += self.inhaled()
+        self.steps += 1
+        if self.steps % SLOW == 0:  # blood and organs change slowly
+            organs.step(SLOW * DT, {name: self.burnt[mask].sum() for name, mask in self.regions.items()}, self.gulped)
+            self.burnt[:], self.gulped = 0, 0.0
+            for name, mask in self.regions.items():
+                m.actuator_gainprm[mask, 2] = self.gain0[mask] * organs.strength(name)
 
     def color(self):
         """Only for the picture: heartbeat, breath, nerve signals, active muscles, oxygen in the blood."""

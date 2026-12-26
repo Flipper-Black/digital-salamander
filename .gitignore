@@ -3,3 +3,5 @@ __pycache__/
 .pytest_cache/
 .DS_Store
 *.mp4
+.cache/
+MUJOCO_LOG.TXT

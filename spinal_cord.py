@@ -13,6 +13,8 @@ LIMB_DRIVE_MAX = 3.0  # above this the limb oscillators fall silent and swimming
 COUPLING = 10.0
 LIMB_TO_BODY = 30.0  # the paper only says: stronger than the coupling inside the body
 AMPLITUDE_RATE = 20.0
+# Largest difference between the two sides in a turn, by trial. In water more would press the toes into the tail.
+STEER_WALK, STEER_SWIM = 1.0, 0.5
 DUTY_FACTOR = 0.77  # share of a step with the foot down: hind legs of P. waltl (Karakasiliotis 2013, in Pierce 2020)
 # One step on land in degrees: front left, front right, hind left, hind right. Found by trial. The front
 # legs were chosen so that their muscles fire as recorded in living salamanders.
@@ -20,6 +22,7 @@ SWING_LIFT = np.array([30, 30, 40, 40])
 STANCE_PRESS = np.array([10, 10, 5, 5])  # a standing leg pushes down, which carries the body
 ROLL_MIDDLE = np.array([0, 0, 10, 10])
 STEP_ROLL = np.array([20, 20, 35, 35])  # twist of the upper leg to each side of its middle
+TURN_REACH = 30  # degrees that the legs on the inner side of a swimming turn reach forward, away from the tail
 # Legs while swimming: swing, lift, roll, bend, ankle in degrees. Found by trial:
 # swept back, outside the body, and level. Front legs that hang down make the animal roll over.
 FOLDED = np.array([(-30, 20, 0, -30, 10)] * 2 + [(-54, 5, 36, 28, -50)] * 2)
@@ -76,10 +79,16 @@ class SpinalCord:
         self.phase = np.random.default_rng(seed).uniform(0, 2 * np.pi, total)
         self.amplitude = np.zeros(total)
         self.amplitude_velocity = np.zeros(total)
+        self.turn = 0.0
 
-    def step(self, dt, drive):
+    def step(self, dt, drive, turn=0.0):
+        """turn from -1 (right) to 1 (left): one side of the body is driven more than the other."""
+        self.turn += dt / 0.2 * (turn - self.turn)
         body, limb = body_response(drive), limb_response(drive)
         frequency, target = np.repeat(np.array([body, limb]), [2 * self.segments, LIMBS], axis=0).T
+        steer = turn * (STEER_WALK if drive <= LIMB_DRIVE_MAX else STEER_SWIM)
+        target[:self.segments] *= 1 + steer
+        target[self.segments:2 * self.segments] *= 1 - steer
         difference = self.phase[None, :] - self.phase[:, None] - self.bias
         phase_velocity = 2 * np.pi * frequency + (
             self.weight * self.amplitude[None, :] * np.sin(difference)
@@ -131,4 +140,6 @@ class SpinalCord:
         # The elbow stretches at both ends of a step, so the foot stays on a straight track.
         bend = np.radians(12) * walking * np.cos(phase) ** 2
         steps = np.stack([swing, lift, roll, bend, -lift - bend], axis=1)  # soles stay level
-        return steps + folded[:, None] * np.radians(FOLDED)
+        swept = np.radians(FOLDED)
+        swept[:, 0] += np.radians(TURN_REACH) * np.maximum(self.turn * np.array([1, -1, 1, -1]), 0)
+        return steps + folded[:, None] * swept

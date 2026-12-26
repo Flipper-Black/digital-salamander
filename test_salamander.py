@@ -30,6 +30,20 @@ def test_two_oscillators_take_turns():
         assert abs(abs(wrapped(pair.phase[1] - pair.phase[0])) - np.pi) < 0.01
 
 
+@pytest.mark.parametrize("in_water, drive", [(False, 2.5), (True, 4.5)])
+def test_steering_turns_to_both_sides_alike(in_water, drive):
+    turned = []
+    for turn in (1, -1):
+        animal = Salamander(shore=-3 if in_water else 3.5, in_water=in_water)
+        heading = []
+        for step in range(round(12 / DT)):
+            animal.step(drive, turn)
+            heading.append(np.arctan2(*(animal.data.body("link0").xpos - animal.data.body("link4").xpos)[1::-1]))
+        turned.append(np.degrees(np.unwrap(heading)[-1] - np.unwrap(heading)[round(4 / DT)]) / 8)
+    left, right = turned
+    assert left > 6 and right < -6 and abs(left + right) < 0.2 * left
+
+
 def test_swimming_wave_travels_from_head_to_tail():
     for seed in range(5):
         cord = SpinalCord(seed=seed)
@@ -245,25 +259,25 @@ def leg_depth(animal):
             for joint in anatomy.digit(leg, n)[2:] - anatomy.ORIGIN[leg + "_foot"]:
                 points.append(foot.xpos + foot.xmat.reshape(3, 3) @ joint / 1000)
                 radii.append(0.75)
-    points = np.array(points)
-    # Undo the bending of the spine, because the shape of the trunk is known for a straight animal.
-    straight, total = np.zeros_like(points), np.zeros((len(points), 1))
+    points, radii, depth = np.array(points), np.array(radii), -np.inf
     for i in range(body.LINKS):
         link = d.body(f"link{i}")
-        seen = (points - link.xpos) @ link.xmat.reshape(3, 3) * 1000 + anatomy.ORIGIN[f"link{i}"]
-        weight = np.clip(1 - np.abs(-seen[:, :1] / (body.LINK * 1000) - 0.5 - i), 1e-9, 1)
-        straight += weight * seen
-        total += weight
-    return (radii - TRUNK(straight / total)).max()
+        seen = (points - link.xpos) @ link.xmat.reshape(3, 3) * 1000
+        beside = (seen[:, 0] <= 0) & (seen[:, 0] >= -body.LINK * 1000)
+        if beside.any():
+            depth = max(depth, (radii - TRUNK(seen + anatomy.ORIGIN[f"link{i}"]))[beside].max())
+    return depth
 
 
 TRUNK = anatomy.trunk_shape()[2]
 SITUATIONS = {
-    "walking": (dict(shore=3.5), 12, lambda t: 2.5),
-    "swimming": (dict(shore=-3, in_water=True), 12, lambda t: 4.5),
-    "fastest": (dict(shore=-3, in_water=True), 40, lambda t: 5.0),
-    "changing gait in the water": (dict(shore=-3, in_water=True), 16, lambda t: 2.5 if t % 4 < 2 else 4.5),
-    "on its own, from land into the water and up for air": ({}, 90, lambda t: None),
+    "walking": (dict(shore=3.5), 12, lambda t: (2.5,)),
+    "swimming": (dict(shore=-3, in_water=True), 12, lambda t: (4.5,)),
+    "fastest": (dict(shore=-3, in_water=True), 40, lambda t: (5.0,)),
+    "changing gait in the water": (dict(shore=-3, in_water=True), 16, lambda t: (2.5 if t % 4 < 2 else 4.5,)),
+    "turning on land": (dict(shore=3.5), 12, lambda t: (2.5, 1)),
+    "turning in the water": (dict(shore=-3, in_water=True), 20, lambda t: (4.5, 1 if t < 10 else -1)),
+    "on its own, from land into the water and up for air": ({}, 90, lambda t: ()),
 }
 
 
@@ -273,7 +287,7 @@ def test_legs_stay_outside_the_body_and_the_back_stays_up(situation):
     animal = Salamander(**settings)
     depth, back_up = [], []
     for step in range(round(seconds / DT)):
-        animal.step(drive(step * DT))
+        animal.step(*drive(step * DT))
         if step % 20 == 0:
             depth.append(leg_depth(animal))
             back_up.append(animal.data.xmat[animal.trunk, 8])

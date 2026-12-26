@@ -120,9 +120,10 @@ def shore_xml(shore):
     <geom name="water" class="look" type="box" size="2.3 1 .0002" group="1" pos="{shore + 2.3 + ramp * -WATER_LEVEL / POOL_DEPTH} 0 {WATER_LEVEL}" rgba=".25 .6 .7 .09"/>"""
 
 
-def model_xml(shore=0.15, looks=("", "")):
-    """looks holds the materials and skins from anatomy.xml()."""
+def model_xml(shore=0.15, looks=("", ""), world=None):
+    """looks holds the materials and skins from anatomy.xml(), world the (materials, things, skins) of a habitat."""
     materials, skins = looks
+    world_materials, things, *more_skins = world or ("", shore_xml(shore))
     tendons = motors = ""
     for side, muscle, points in both_sides():
         name = f"{muscle.name}_{side}"
@@ -136,15 +137,15 @@ def model_xml(shore=0.15, looks=("", "")):
 <mujoco>
   <option timestep="{DT}" density="{WATER}" viscosity="0.001" integrator="implicitfast" cone="elliptic"/>
   <visual>
-    <global offwidth="1920" offheight="1080"/><map znear="0.01"/><quality shadowsize="4096"/>
+    <global offwidth="1920" offheight="1080"/><map znear="0.01" fogstart="30" fogend="212"/><quality shadowsize="4096"/><rgba fog=".76 .81 .80 1"/>
     <headlight ambient=".32 .32 .33" diffuse=".28 .28 .28" specular=".15 .15 .15"/>
   </visual>
   <statistic extent="0.4" center="0 0 0"/>
   <asset>
     <texture name="soil" type="2d" builtin="flat" mark="random" random="0.06" rgb1=".45 .39 .29" markrgb=".37 .31 .22" width="1024" height="1024"/>
     <material name="soil" texture="soil" texrepeat="6 6" texuniform="true"/>
-    {materials}
-    <texture type="skybox" builtin="gradient" rgb1=".62 .74 .78" rgb2=".85 .88 .84" width="256" height="256"/>
+    {materials}{world_materials}
+    <texture type="skybox" builtin="gradient" rgb1=".52 .66 .76" rgb2=".80 .84 .82" width="512" height="512"/>
   </asset>
   <default>
     <default class="bone"><geom type="ellipsoid" fluidshape="ellipsoid" contype="3" conaffinity="0" friction=".3 .005 .0001" group="3"/></default>
@@ -156,10 +157,10 @@ def model_xml(shore=0.15, looks=("", "")):
   </default>
   <worldbody>
     <light pos="0 -.5 2" dir=".1 .25 -1" directional="true" diffuse=".75 .74 .68"/>
-    {shore_xml(shore)}
     {spine_xml()}
+    {things}
   </worldbody>
-  <deformable>{skins}</deformable>
+  <deformable>{skins}{"".join(more_skins)}</deformable>
   <tendon>{tendons}</tendon>
   <actuator>{motors}</actuator>
 </mujoco>"""
