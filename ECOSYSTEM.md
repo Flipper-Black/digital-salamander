@@ -2,7 +2,7 @@
 
 The ribbed newt lives here with eight other species in a marsh with small rivers. Each species has its own instincts, and each set of instincts evolved on its own. Everything on this page is **simulated**. Where a number is called *chosen*, no source was found for it.
 
-![The swamp and its inhabitants](docs/swamp.png)
+![The swamp and its inhabitants](docs/swamp.jpg)
 
 ## The land
 
@@ -222,8 +222,8 @@ uv run ecosystem.py 3                # the same for three days
 uv run ecosystem.py --body           # the same, but the first newt of every swamp uses its muscles
 uv run ecosystem.py --stormy         # nothing but storm; the same with --sunny, --foggy, --rainy ...
 uv run nature.py                     # do they live as real animals do? 14 patterns, about a minute
-uv run ecosystem.py --video          # writes ecosystem.mp4 and docs/swamp.png
-uv run mjpython ecosystem.py --live  # watch it; arrow keys choose the animal
+uv run ecosystem.py --video          # writes ecosystem.mp4 and docs/swamp.jpg
+uv run ecosystem.py --live           # watch it; arrow keys choose the animal
 ```
 
 What the hunters caught in eight different swamps within one day each and with changing weather, with the first newt of every swamp using its muscles:
@@ -252,7 +252,7 @@ They get around: within one day a frog or a snake covered 11 to 14 metres on ave
 - **Chosen for the land:** discharge, strength of the floods, the amount of sediment and the speeds at which grains settle. The flow has no inertia, so there are no eddies behind boulders, and the water level is the same everywhere. The land is finished before the animals arrive: no flood comes while they live there.
 - The physics simulator knows only one speed for all of the water. It gets the speed at the chest of the newt, so different parts of its body never feel different currents.
 - **Too many damselflies starve**, about 24 per swamp and day. In cold and windy weather they cannot fly, and here their stomach is empty within minutes.
-- Temperatures and weather are chosen. There are no seasons. Rain does not raise the water, reeds do not move in the wind, and cold does not slow the muscles of the physical newt. Night, clouds and fog are drawn with dark or milky glass in front of the camera.
+- Temperatures and weather are chosen. There are no seasons. Rain does not raise the water, reeds do not move in the wind, and cold does not slow the muscles of the physical newt. In the pictures the sun rises and sets, but the rules of life use shadows from a sun that always stands high.
 - Herons cannot fly here, and frogs do not call. A heron that loses a quarrel has to walk away.
 - Bodies are lines with one thickness. Legs, wings and necks can still pass through each other in the picture.
 - Nobody lives in families, courts or lays eggs.

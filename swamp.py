@@ -688,10 +688,7 @@ def ground_png(half, width, deep, away, slope, sand=0, silt=0, speed=0, stand=0)
     bed = paint(bed, grit, smooth((sand + .006 * spots(.07, 20) - .007) / .014))
     bed = paint(bed, np.array([104, 92, 62]) + 6 * spots(.05, 28), .6 * smooth((silt - .008) / .02))
     color = paint(color, bed, smooth((lower - .002) / .02))
-    color = color * (1 + .17 * fine)
-    # Water swallows light. Swamp water is brown like tea, so blue goes first.
-    left = np.exp(-np.clip(deep, 0, None) * np.array([2.0, 2.4, 4.2], np.float32))
-    return png((color * left + np.array([30, 28, 14]) * (1 - left))[::-1])
+    return png((color * (1 + .17 * fine))[::-1])  # the water darkens it later, in the renderer
 
 
 @cache
@@ -777,32 +774,6 @@ def far_water_obj():
     return sheet_obj(x, y, z - .002, outside(x, y, 0), (.5 + x / FAR / 2, .5 + y / FAR / 2))
 
 
-def water_png(width=2400):
-    """Brown water, cloudy where the rivers bring silt, some sky in it, and bright streaks along the current."""
-    shape = (round(width * HALF[1] / HALF[0]), width)
-    maps = river()
-    cloudy, vx, vy = (np.asarray(Image.fromarray(np.float32(maps[n])).resize(shape[::-1], Image.BICUBIC))
-                      for n in ("cloudy", "flow_x", "flow_y"))
-    speed = np.hypot(vx, vy)
-    # Smear out random spots along the way of the water.
-    spots, (row, column), streaks = clouds(shape, 2.0, 2), np.indices(shape), 0
-    for step in np.arange(-14, 15):
-        at = [np.clip(np.round(p + step * v / (speed + .004)).astype(int), 0, n - 1) for p, v, n in ((row, vy, shape[0]), (column, vx, shape[1]))]
-        streaks = streaks + spots[at[0], at[1]] / 29
-    shine = np.clip(2.2 * streaks * smooth(speed / .06), 0, 1)[..., None]
-    cloudy = np.clip(cloudy, 0, 1)[..., None] * (1 + .3 * clouds(shape, 40, 1)[..., None])
-    sky = np.array([128, 142, 140]) + 26 * clouds(shape, 60, 4)[..., None] + 9 * clouds(shape, 9, 5)[..., None]
-    color = sky * (1 - .55 * cloudy) + np.array([118, 104, 68]) * .55 * cloudy
-    color = color + (np.array([214, 224, 226]) - color) * shine
-    return png(np.concatenate([color, 120 + 135 * shine], -1)[::-1])
-
-
-def far_water_png(width=1024):
-    shine = smooth(.35 + .6 * clouds((width, width), 14, 4) + .3 * clouds((width, width), 3, 5))[..., None]
-    color = np.array([118, 130, 126]) + 60 * shine
-    return png(np.concatenate([color, 130 + 40 * shine], -1))
-
-
 # ---------------------------------------------------------------- the MuJoCo parts
 
 def height(x, y):
@@ -843,7 +814,7 @@ def scenery():
     land, (x, y), maps = ground(), grid(COARSE), river()
     deep = WATER_LEVEL - look(land, x, y)
     slope = np.hypot(*np.gradient(deep, COARSE))
-    files = {"plants.png": palette_png(), "water.png": water_png(), "far_water.png": far_water_png(), "far.png": far_png(), "far.obj": far_obj(),
+    files = {"plants.png": palette_png(), "far.png": far_png(), "far.obj": far_obj(),
              "ground.png": ground_png(HALF, 5200, deep, maps["shore"], slope, maps["sand"], maps["silt"], np.hypot(maps["flow_x"], maps["flow_y"]), maps["reeds"]),
              "surface.obj": surface_obj(), "far_water.obj": far_water_obj(), "log.obj": fallen_trunk(), "far_tussock0.obj": far_tussock()} | ground_tiles()
     files |= {f"far_{kind}0.obj": far_tree(kind) for kind in ("ash", "willow", "tamarisk")}
@@ -858,9 +829,8 @@ def scenery():
     materials = "".join(f'<mesh name="{name[:-4]}" file="{name}" scale=".001 .001 .001" inertia="shell"/>' for name in files if name.endswith(".obj"))
     files |= {f"rock{n}.obj": boulder(n) for n in range(ROCKS)}
     materials += stone_meshes()
-    for name, shine in (("plants", ".12"), ("ground", ".05"), ("far", ".02"), ("water", ".9"), ("far_water", ".5")):
-        materials += (f'<texture name="{name}" type="2d" file="{name}.png" nchannel="{4 if "water" in name else 3}"/>'
-                      f'<material name="{name}" texture="{name}" specular="{shine}" shininess="{.9 if "water" in name else .3}"/>')
+    for name in ("plants", "ground", "far"):
+        materials += f'<texture name="{name}" type="2d" file="{name}.png"/><material name="{name}" texture="{name}"/>'
     things, table = '<geom class="look" type="mesh" mesh="far" material="far"/>', []
 
     def add(mesh, place, turn, radius, start=0.0, end=99.0, material="plants"):

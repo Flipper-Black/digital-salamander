@@ -4,8 +4,8 @@ uv run ecosystem.py                  one day in eight swamps at once, without pi
 uv run ecosystem.py 3                the same for three days
 uv run ecosystem.py --stormy         the same in one kind of weather: sunny, hazy, cloudy, foggy, rainy or stormy
 uv run ecosystem.py --body           the same, but the first newt of every swamp moves with its muscles
-uv run ecosystem.py --video          write ecosystem.mp4 and docs/swamp.png
-uv run mjpython ecosystem.py --live  watch it (plain python on Linux and Windows)
+uv run ecosystem.py --video          write ecosystem.mp4 and docs/swamp.jpg
+uv run ecosystem.py --live           watch it in a window
 """
 import subprocess
 import sys
@@ -23,8 +23,9 @@ import instincts
 import scene
 import swamp
 from body import DT, WATER_LEVEL
-from landscape import HALF, current
+from landscape import HALF, current, river, smooth
 from puppets import Puppet
+from renderer import Renderer, daylight_colors
 from salamander import BITE, VIEWS, Salamander
 from weather import KINDS
 from wildlife import DAY, DOINGS, FLOOD, FOOD, MARGIN, REASONS, SAFETY, SHADE, SHELTER, SPECIES, SWAMP, TICK, WARMTH, Wildlife, daylight
@@ -156,7 +157,6 @@ class Stage:
         self.newt = Salamander(world=(materials + more, things + bodies, skins), files=files | creatures.assets(), drawn=True)
         self.model, self.data = m, _ = self.newt.model, self.newt.data
         self.scenery, self.drift, self.life, self.time = scene.Scenery(m), scene.Drift(seed), life, None
-        m.light_diffuse[0], m.vis.headlight.ambient[:] = (.60, .59, .54), .42  # soft shadows, as under a light haze
         self.slots, self.actors, self.hunts, self.eaten = {}, {}, {}, set()
         for name, (joints, layers) in creatures.shapes().items():
             self.slots[name] = [(np.array([m.body(f"{name}{n:02d}_{joint}").mocapid[0] for joint in joints]),
@@ -221,7 +221,6 @@ class Stage:
                 if SPECIES[name].bed == "stem" and moment["in_bed"][a]:
                     perched.append(moment["nest"][a])
                 d.mocap_pos[joints], d.mocap_quat[joints] = places, quaternions(turns)
-        self.light(camera, moment["clock"], moment["weather"])
         self.scenery.show(camera, shape, perched)
         mujoco.mj_forward(m, d)
 
@@ -231,24 +230,23 @@ class Stage:
             return self.data.body("link0").xpos + [0, 0, -.004]
         return getattr(self.puppets[animal], "mouth", moment["place"][animal])
 
-    def light(self, camera, clock, weather):
-        """Keep the sun above the place we look at. Close up the shadows are sharper but reach less far."""
-        m, light = self.model, float(daylight(clock))
-        m.light_diffuse[0] = np.array([.60, .59, .54]) * (.5 + .5 * light) * (1 + .25 * twilight(light), 1 - .05 * twilight(light), 1 - .45 * twilight(light))
-        # Clouds and fog take the shadows away and scatter the light.
-        dull = max(weather["cloud"], .8 * weather["fog"])
-        m.light_diffuse[0] *= 1 - .75 * dull
-        m.vis.headlight.ambient[:] = .42 + .08 * dull
-        m.stat.extent = np.clip(1.1 * camera.distance, .15, 2.5)
-        m.vis.map.znear, m.vis.map.zfar = .02 / m.stat.extent, 75 / m.stat.extent
-        way = swamp.sun_way(clock / DAY * 24 if light > .5 else 12)
-        m.light_pos[0] = camera.lookat + way * (1 + m.stat.extent)
-        m.light_dir[0] = -way / np.linalg.norm(way)
+    def look(self, moment, camera):
+        """What the renderer has to know besides the model."""
+        weather, light = moment["weather"], float(daylight(moment["clock"]))
+        hour = moment["clock"] / DAY * 24
+        # The rules of life use a sun that is always high. For the picture it rises and sets: 6 to 62 degrees, chosen.
+        high = np.radians(6 + 56 * max(np.sin(np.pi * (hour - 5) / 14), 0))
+        flat = swamp.sun_way(hour)[:2]
+        sun, moon = np.append(np.cos(high) * flat / np.hypot(*flat), np.sin(high)), np.array([.55, -.55, .63])
+        way = moon + smooth(2 * light) * (sun - moon)
+        return {"sky": daylight_colors(light, weather, way), "weather": weather, "clock": moment["time"], "there": self.scenery.there,
+                "floats": self.drift.pieces(), "rain": scene.rain(camera, weather)}
 
 
-def twilight(light):
-    """1 at sunrise and sunset, 0 by day and at night."""
-    return 4 * light * (1 - light)
+def water_maps():
+    """Current, silt and reeds, for the look of the water."""
+    maps = river()
+    return HALF, maps["flow_x"], maps["flow_y"], np.clip(maps["cloudy"], 0, 1), maps["reeds"]
 
 
 def clock(moment):
@@ -397,17 +395,13 @@ class Studio:
     def __init__(self, life, size):
         self.stage, self.size = Stage(life), size
         self.camera, self.options = mujoco.MjvCamera(), mujoco.MjvOption()
-        self.renderer = mujoco.Renderer(self.stage.model, size[1], size[0], max_geom=20000)
+        self.renderer = Renderer(self.stage.model, size, maps=water_maps())
         self.stage.newt.show("skin", self.options)
 
     def photo(self, picture, *lines):
         """The recorded moment as an image, with lines of (text, font, height)."""
         self.stage.show(picture, self.camera, self.size[0] / self.size[1])
-        self.renderer.update_scene(self.stage.data, self.camera, self.options)
-        self.renderer.scene.flags[mujoco.mjtRndFlag.mjRND_FOG] = 1
-        scene.add_water(self.renderer.scene, self.stage.model, self.stage.drift, self.camera)
-        scene.add_sky(self.renderer.scene, self.camera, float(daylight(picture["clock"])), picture["weather"])
-        image = Image.fromarray(self.renderer.render())
+        image = Image.fromarray(self.renderer.picture(self.stage.data, self.camera, self.options, **self.stage.look(picture, self.camera)))
         for text, font, y in lines:
             ImageDraw.Draw(image).text((28, y), text, font=font, fill="white", stroke_width=2, stroke_fill=(0, 0, 0))
         return image
@@ -417,8 +411,8 @@ class Studio:
         ahead, hit, free = looks_along(self.camera), np.zeros(1, np.int32), 0
         side = np.array([-ahead[1], ahead[0], 0]) / np.hypot(*ahead[:2])
         eye, corner = self.camera.lookat - self.camera.distance * ahead, .3 * self.camera.distance
-        if eye[2] < swamp.height(*eye[:2]) + .015:
-            return 0  # inside a bank
+        if eye[2] < swamp.height(*eye[:2]) + .015 or abs(eye[2] - WATER_LEVEL) < .01 + .06 * self.camera.distance:
+            return 0  # inside a bank, or the water cuts the picture in two
         groups = np.array([1, 0, 0, 0, 0, 0], np.uint8)
         spots = [(0, 0), (-.35, .02), (.35, .02), (-.2, .1), (.2, .1), (0, .2), (-.1, .04), (.1, .04), (-.5, .05), (.5, .05)]
         for across, up in spots:
@@ -503,7 +497,7 @@ def choose_scenes(studio, pictures, rate, before=3.5, after=2.0):
 
 
 def portraits(studio, pictures):
-    """docs/swamp.png: the swamp and one animal of every species, at a moment when it can be seen well."""
+    """docs/swamp.jpg: the swamp and one animal of every species, at a moment when it can be seen well."""
     size, font, life, camera = studio.size, ImageFont.load_default(30), studio.stage.life, studio.camera
     sheet = Image.new("RGB", (size[0] * 2, size[1] * 5))
     fly(camera, RIVER, 0)
@@ -519,7 +513,7 @@ def portraits(studio, pictures):
             camera.azimuth, camera.elevation = azimuth, elevation
             studio.stage.show(picture, camera)
         sheet.paste(studio.photo(pictures[k], (NAMES[name], font, 18)), (n % 2 * size[0], n // 2 * size[1]))
-    sheet.save("docs/swamp.png")
+    sheet.save("docs/swamp.jpg", quality=88)
 
 
 def film(path, life, scenes, rate, size):
@@ -577,11 +571,11 @@ def video(seed=2, seconds=240, frames=3, size=(1280, 720), workers=3):
 
 
 def live():
-    import mujoco.viewer
+    from window import Window
 
     world = Ecosystem(seed=int(time.time()))
     stage = Stage(world.life)
-    views, chosen, order = list(VIEWS), [0, 0], ["salamander", *[n for n in SPECIES if n != "salamander"]]
+    views, chosen, order = list(VIEWS), [0, 0], ["salamander", *[n for n in SPECIES if n != "salamander"], "swamp"]
 
     def key(code):
         if code == ord("V"):
@@ -591,36 +585,29 @@ def live():
 
     print("Arrow right / left: next animal, then the whole swamp. V: look inside the salamander. Mouse: turn and zoom.")
     stage.newt.organs, stage.newt.cord = world.newt.organs, world.newt.cord
-    order.append("swamp")
-    with mujoco.viewer.launch_passive(stage.model, stage.data, key_callback=key, show_left_ui=False, show_right_ui=False) as window:
-        followed, frames, due = None, 3, time.time()
-        window.cam.elevation, window.cam.azimuth, window.cam.distance = -32, 115, 1
-        while window.is_running():
-            for moment in world.pictures(frames):
-                name = order[chosen[1] % len(order)]
-                with window.lock():
-                    if name == "swamp":
-                        if followed != name:
-                            fly(window.cam, FLIGHT, 1)
-                    elif moment["alive"][world.life.index[name][0]]:
-                        distance = window.cam.distance
-                        aim(window.cam, moment, world.life.index[name][0], name, 1 if followed != name else .3)
-                        if followed == name:
-                            window.cam.distance = distance  # the mouse wheel decides
-                    followed = name
-                    stage.newt.organs = world.newt.organs  # a newborn has new ones
-                    stage.show(moment, window.cam)
-                    stage.newt.show(views[chosen[0] % len(views)], window.opt)
-                    window.user_scn.ngeom = 0
-                    window.user_scn.flags[mujoco.mjtRndFlag.mjRND_FOG] = 1
-                    scene.add_water(window.user_scn, stage.model, stage.drift, window.cam)
-                    scene.add_sky(window.user_scn, window.cam, float(daylight(moment["clock"])), moment["weather"])
-                me = world.life.index[name][0] if name != "swamp" else None
-                words = "The swamp" if me is None else f"{NAMES[name]} {says(world.life, moment, me)}" if moment["alive"][me] else f"{NAMES[name]} has died, another one comes soon"
-                window.set_texts((mujoco.mjtFontScale.mjFONTSCALE_200, mujoco.mjtGridPos.mjGRID_TOPLEFT, words, f"{clock(moment)}, {moment['weather']['name']}"))
-                window.sync()
-                due = max(due + TICK / frames, time.time() - .2)
-                time.sleep(max(0, due - time.time()))
+    window, followed, frames, due = Window(stage.model, "Digital Salamander", key, water_maps()), None, 3, time.time()
+    camera = window.camera
+    while window.is_open():
+        for moment in world.pictures(frames):
+            name = order[chosen[1] % len(order)]
+            me = world.life.index[name][0] if name != "swamp" else None
+            if me is None:
+                if followed != name:
+                    fly(camera, FLIGHT, 1)
+            elif moment["alive"][me]:
+                distance = camera.distance
+                aim(camera, moment, me, name, 1 if followed != name else .3)
+                if followed == name:
+                    camera.distance = distance  # the mouse wheel decides
+            followed = name
+            stage.newt.organs = world.newt.organs  # a newborn has new ones
+            stage.show(moment, camera)
+            stage.newt.show(views[chosen[0] % len(views)], window.options)
+            words = "The swamp" if me is None else f"{NAMES[name]} {says(world.life, moment, me)}" if moment["alive"][me] else f"{NAMES[name]} has died, another one comes soon"
+            window.show(stage.data, f"{words}\n{clock(moment)}, {moment['weather']['name']}", **stage.look(moment, camera))
+            due = max(due + TICK / frames, time.time() - .2)
+            time.sleep(max(0, due - time.time()))
+    window.close()
 
 
 if __name__ == "__main__":

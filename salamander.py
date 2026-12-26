@@ -3,7 +3,7 @@
 uv run salamander.py                 walking and swimming speed for several drives
 uv run salamander.py --muscles       when each limb muscle fires, compared with recordings
 uv run salamander.py --video         write salamander.mp4 and the pictures in docs/
-uv run mjpython salamander.py --live watch it in a window (plain python on Linux and Windows)
+uv run salamander.py --live          watch it in a window
 """
 import subprocess
 import sys
@@ -22,6 +22,7 @@ from body import DT, LEGS, WATER, WATER_LEVEL
 from muscles import both_sides
 from organs import MUSCLE_EFFICIENCY, Organs
 from outline import LENGTH, LINKS
+from renderer import Renderer
 from spinal_cord import LIMB_DRIVE_MAX, LIMBS, SEGMENTS, SpinalCord, body_response, limb_response
 
 WALK, SWIM = 2.5, 4.5
@@ -343,8 +344,6 @@ class Salamander:
         self.color()
         ghost = {"skin": 1, "muscles": 0, "skeleton": 0}.get(view, 0.04)
         self.model.skin("skin").rgba[3] = ghost
-        # Even a ghost casts a shadow on what is inside, so light the inner parts from the camera.
-        self.model.vis.headlight.diffuse[:] = 0.28 if ghost in (0, 1) else 0.7
         shown = {"skin": (0,), "muscles": (0, 1, 4), "skeleton": (0, 4), "nerves": (0, 5), "blood": (0, 3),
                  "organs": (0, 2)}[view]
         options.skingroup[:] = [group in shown for group in range(len(options.skingroup))]
@@ -387,7 +386,7 @@ VIEWS = {"skin": "Skin", "muscles": "Muscles: bright = pulling", "skeleton": "Sk
 
 def film(view, path, seconds=26, fps=25, size=(800, 450)):
     animal = Salamander(drawn=True)
-    renderer = mujoco.Renderer(animal.model, size[1], size[0])
+    renderer = Renderer(animal.model, size)
     camera, options = camera_for(animal), mujoco.MjvOption()
     font = ImageFont.load_default(26)
     ffmpeg = subprocess.Popen(
@@ -403,8 +402,7 @@ def film(view, path, seconds=26, fps=25, size=(800, 450)):
         camera.lookat[:] += 0.1 * (animal.data.xpos[animal.trunk] - camera.lookat)
         camera.azimuth = 115 + 25 * np.sin(step * DT / 4)
         animal.show(view, options)
-        renderer.update_scene(animal.data, camera, options)
-        picture = Image.fromarray(renderer.render())
+        picture = Image.fromarray(renderer.picture(animal.data, camera, options, clock=animal.data.time))
         ImageDraw.Draw(picture).text((20, 16), VIEWS[view], font=font, fill="white")
         ffmpeg.stdin.write(picture.tobytes())
     ffmpeg.stdin.close()
@@ -414,22 +412,21 @@ def film(view, path, seconds=26, fps=25, size=(800, 450)):
 
 
 def portraits(size=(960, 540)):
-    """docs/anatomy.png: the same moment of a walk in all views, from close up."""
+    """docs/anatomy.jpg: the same moment of a walk in all views, from close up."""
     animal = Salamander(shore=2, drawn=True)
     for _ in range(round(10.6 / DT)):
         animal.step()
-    renderer, options = mujoco.Renderer(animal.model, size[1], size[0]), mujoco.MjvOption()
+    renderer, options = Renderer(animal.model, size), mujoco.MjvOption()
     camera, font = camera_for(animal), ImageFont.load_default(26)
     camera.distance, camera.elevation, camera.azimuth = 0.105, -30, 118
     camera.lookat[:] = animal.data.body("link2").xpos + [-0.012, 0, 0]
     sheet = Image.new("RGB", (3 * size[0], 2 * size[1]))
     for n, (view, title) in enumerate(VIEWS.items()):
         animal.show(view, options)
-        renderer.update_scene(animal.data, camera, options)
-        picture = Image.fromarray(renderer.render())
+        picture = Image.fromarray(renderer.picture(animal.data, camera, options, clock=animal.data.time))
         ImageDraw.Draw(picture).text((20, 16), title, font=font, fill="white")
         sheet.paste(picture, (n % 3 * size[0], n // 3 * size[1]))
-    sheet.save("docs/anatomy.png")
+    sheet.save("docs/anatomy.jpg", quality=88)
 
 
 def video():
@@ -446,7 +443,7 @@ def video():
         sheet.result()
     subprocess.run(
         ["ffmpeg", "-loglevel", "error", "-y", "-i", "salamander.mp4", "-vf",
-         "setpts=PTS/2,fps=7,scale=780:-1:flags=lanczos,split[a][b];[a]palettegen=64[p];[b][p]paletteuse=dither=none",
+         "setpts=PTS/2,fps=6,scale=660:-1:flags=lanczos,split[a][b];[a]palettegen=56[p];[b][p]paletteuse=dither=none",
          "docs/salamander.gif"], check=True)
     plot(bursts)
 
@@ -533,7 +530,7 @@ def plot(bursts):
 
 
 def live():
-    import mujoco.viewer
+    from window import Window
 
     animal, views, chosen = Salamander(drawn=True), list(VIEWS), [0]
 
@@ -541,18 +538,19 @@ def live():
         if code == ord("V"):
             chosen[0] += 1
 
-    print("Press V to change between skin, muscles, skeleton, nerves, blood and organs.")
-    with mujoco.viewer.launch_passive(animal.model, animal.data, key_callback=key) as window:
-        window.cam.distance, window.cam.elevation, window.cam.azimuth = 0.35, -32, 115
-        while window.is_running():
-            start = time.time()
-            for _ in range(10):
-                animal.step()
-            with window.lock():
-                animal.show(views[chosen[0] % len(views)], window.opt)
-                window.cam.lookat[:] = animal.data.xpos[animal.trunk]
-            window.sync()
-            time.sleep(max(0, 10 * DT - (time.time() - start)))
+    print("Press V to change between skin, muscles, skeleton, nerves, blood and organs. Mouse: turn and zoom.")
+    window = Window(animal.model, "Digital Salamander", key)
+    window.camera.distance = 0.35
+    while window.is_open():
+        start = time.time()
+        for _ in range(10):
+            animal.step()
+        view = views[chosen[0] % len(views)]
+        animal.show(view, window.options)
+        window.camera.lookat[:] = animal.data.xpos[animal.trunk]
+        window.show(animal.data, VIEWS[view], clock=animal.data.time)
+        time.sleep(max(0, 10 * DT - (time.time() - start)))
+    window.close()
 
 
 if __name__ == "__main__":
