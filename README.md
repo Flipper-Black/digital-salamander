@@ -4,28 +4,28 @@ A simulated salamander, built nerve by nerve and muscle by muscle. The model ani
 
 ![The salamander walks into the water and swims, shown as skin, muscles, blood and skeleton](docs/salamander.gif)
 
-![Close-up of the walking animal in six views](docs/anatomy.png)
+![Close-up of the walking animal in six views](docs/anatomy.jpg)
 
 **The question behind it: which spinal cord survives best in which pond?** The goal is an ecosystem in which you can change the nerves, the body or the land and see what happens.
 
-![The swamp with the newt and eight other species](docs/swamp.png)
+![The swamp with the newt and eight other species](docs/swamp.jpg)
 
 The newt lives in a marsh with small rivers, modelled on Doñana in the south of Spain. Water splits around islands and boulders, drops sand and silt where it slows down, and carries whoever swims. 738 animals of nine species live here: midge larvae, snails, tadpoles, damselflies, dragonfly larvae, frogs, viperine snakes, herons and the newt. They sleep, wait, search, hunt, graze and hide, by day or by night, each in the way of its kind: the heron stands still until something swims past, the midge larva feeds from its mud tube, the damselfly sleeps on a stem. They also react to each other: they bump into one another, look up, startle, chase rivals away, get bored and move on, and each one has its own character. Every trip has a reason. Snakes, frogs and damselflies warm up in the sun, the newt and the midge larva keep to the shade, and whoever has just escaped stays nervous and looks for cover. The weather changes too: sun, haze, clouds, morning fog, rain and thunderstorms. In a storm damselflies sit it out between the reeds, and newts walk on land only when it is wet. How they do it is written down by hand. When they do it is decided by a tiny brain that evolved for each species on its own. [How the swamp works](ECOSYSTEM.md)
 
 ## Run it
 
-You need [uv](https://docs.astral.sh/uv/). The video option also needs `ffmpeg`.
+You need [uv](https://docs.astral.sh/uv/). The video option also needs `ffmpeg`, and pictures need a graphics card with OpenGL 4.1. The numbers work without one.
 
 ```sh
 uv run salamander.py                    # walking and swimming speeds
 uv run salamander.py --muscles          # when each leg muscle fires, compared with living animals
 uv run salamander.py --video            # writes salamander.mp4 and the pictures in docs/
-uv run mjpython salamander.py --live    # live window on a Mac; use python instead of mjpython elsewhere
+uv run salamander.py --live             # live window; drag to turn, scroll to come closer
 uv run ecosystem.py                     # what did the animals do? One day in eight swamps, in words and numbers
 uv run ecosystem.py --stormy            # the same in a storm; also --sunny, --hazy, --cloudy, --foggy, --rainy
 uv run nature.py                        # do the animals live as real ones do? A comparison with known facts
 uv run ecosystem.py --video             # writes ecosystem.mp4: the whole swamp
-uv run mjpython ecosystem.py --live     # the swamp in a live window, arrow keys choose the animal
+uv run ecosystem.py --live              # the swamp in a live window, arrow keys choose the animal
 uv run --with pytest --with pytest-xdist pytest -n 4    # tests
 ```
 
@@ -47,7 +47,9 @@ In the live window, press V to change between skin, muscles, skeleton, nerves, b
 | [`weather.py`](weather.py) | sun, haze, clouds, fog, rain and thunderstorms |
 | [`nature.py`](nature.py) | compares what the animals do with facts from studies |
 | [`swamp.py`](swamp.py) | plants, trees, dead wood and how the land looks |
-| [`scene.py`](scene.py) | draws only what the camera sees, and the moving water |
+| [`scene.py`](scene.py) | chooses what the camera sees, and lets leaves and foam drift |
+| [`renderer.py`](renderer.py), [`shaders.glsl`](shaders.glsl) | light, shadows, water, fog and what surfaces are like |
+| [`window.py`](window.py) | the live window |
 | [`wildlife.py`](wildlife.py) | the nine species: senses, hunger, who eats whom |
 | [`instincts.py`](instincts.py) | the small brains and their evolution |
 | [`creatures.py`](creatures.py) | how the other eight species look |
@@ -55,7 +57,7 @@ In the live window, press V to change between skin, muscles, skeleton, nerves, b
 | [`ecosystem.py`](ecosystem.py) | the newt and all others in one swamp, film and live window |
 | [`keep.py`](keep.py) | keeps slow results on disk |
 
-[ANATOMY.md](ANATOMY.md) lists every muscle and vessel with its source.
+[ANATOMY.md](ANATOMY.md) lists every muscle and vessel with its source. [RENDERING.md](RENDERING.md) explains how the pictures are made.
 
 **Nerves.** At low drive the leg oscillators are active. They are slower than the body and force it into the S-shaped standing wave of a walking salamander, while diagonal legs step together. Above a drive of 3 the leg oscillators fall silent. The body is then free to form its own faster wave from head to tail, and the animal swims with its legs swept back.
 
@@ -110,6 +112,7 @@ The timing of 8 leg muscles can be compared with recordings from living salamand
 - [x] A swamp with rivers, plants, prey and enemies, each species with its own evolved instincts
 - [x] Day and night; animals that sleep, wait in ambush, hunt and eat
 - [x] Animals that notice, avoid, startle and chase each other, with a character of their own
+- [x] Its own renderer: wet skin, soft shadows, caustics, reflections and fog
 - [ ] Species that evolve against each other
 - [ ] Experiments: many ponds, many spinal cords, who survives?
 
